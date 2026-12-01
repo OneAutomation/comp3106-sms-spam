@@ -156,3 +156,234 @@ def augment_train(messages):
         else:
             counts[(message.label, "skipped")] += 1
     return augmented, counts
+
+
+C_VALUES = (0.1, 1, 10)
+MODEL_NAMES = ("word_original", "word_augmented", "char_original", "char_augmented")
+LABELS = ("ham", "spam")
+RESULTS = ROOT / "results"
+
+
+def view_texts(messages, kind, seed):
+    if kind == "original":
+        return [message.text for message in messages]
+    return [edit_message(message, kind, seed) for message in messages]
+
+
+def build_model(name, c, unique_train, augmented):
+    if name.startswith("word"):
+        vectorizer = TfidfVectorizer(ngram_range=(1, 2))
+    else:
+        vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5))
+
+    train = unique_train
+    if name.endswith("augmented"):
+        train = unique_train + augmented
+
+    model = make_pipeline(
+        vectorizer, LogisticRegression(C=c, solver="liblinear", random_state=SPLIT_SEED),
+    )
+    model.fit([message.text for message in train], [message.label for message in train])
+    return model
+
+
+def predict(model, texts):
+    spam_column = list(model.classes_).index("spam")
+    spam_probabilities = model.predict_proba(texts)[:, spam_column]
+    return ["spam" if probability >= 0.5 else "ham" for probability in spam_probabilities]
+
+
+def select_models(train, augmented, validation):
+    views = {
+        kind: view_texts(validation, kind, VALIDATION_SEED)
+        for kind in ("original", *KNOWN_EDITS)
+    }
+    truth = [message.label for message in validation]
+    chosen = {}
+    models = {}
+    rows = []
+    for name in MODEL_NAMES:
+        best_score = -1
+        for c in C_VALUES:
+            model = build_model(name, c, train, augmented)
+            scores = {
+                kind: f1_score(truth, predict(model, texts), pos_label="spam", zero_division=0)
+                for kind, texts in views.items()
+            }
+            score = sum(scores.values()) / len(scores)
+            rows.append({"model": name, "c": c, **scores, "mean_spam_f1": score})
+            # Candidates are ordered from smaller to larger C, so ties keep smaller C.
+            if score > best_score:
+                best_score = score
+                chosen[name] = c
+                models[name] = model
+
+    return models, chosen, rows
+
+
+def write_csv(name, rows):
+    path = RESULTS / name
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def save_validation(splits, chosen, raw_counts, train_edits, validation_rows):
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    write_csv("split.csv", [
+        {"split": name, "row": message.row, "label": message.label}
+        for name, messages in splits.items() for message in sorted(messages, key=lambda m: m.row)
+    ])
+    write_csv("validation.csv", validation_rows)
+    settings = {
+        "data_sha256": DATA_SHA,
+        "dataset_raw_counts": raw_counts,
+        "split_counts": {
+            name: Counter(message.label for message in messages)
+            for name, messages in splits.items()
+        },
+        "split_seed": SPLIT_SEED,
+        "train_edit_seed": TRAIN_SEED,
+        "validation_edit_seed": VALIDATION_SEED,
+        "test_edit_seeds": TEST_SEEDS,
+        "threshold": 0.5,
+        "chosen_c": chosen,
+    }
+    (RESULTS / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    write_csv("training_edits.csv", [
+        {"label": label, "edit": kind, "count": train_edits[label, kind]}
+        for label in LABELS for kind in (*KNOWN_EDITS, "skipped")
+    ])
+
+
+def evaluate_metrics(truth, predictions):
+    tn, fp, fn, tp = (
+        int(count) for count in confusion_matrix(truth, predictions, labels=LABELS).ravel()
+    )
+    return {
+        "n": len(truth),
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "tp": tp,
+        "spam_precision": tp / (tp + fp) if tp + fp else 0.0,
+        "spam_recall": tp / (tp + fn) if tp + fn else 0.0,
+        "spam_f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0,
+        "ham_fpr": fp / (tn + fp) if tn + fp else 0.0,
+    }
+
+
+def compare_view(rows, metadata, indices, truth, original_pred, edited_pred):
+    test_truth = [truth[index] for index in indices]
+    original = evaluate_metrics(test_truth, [original_pred[index] for index in indices])
+    edited = evaluate_metrics(test_truth, [edited_pred[index] for index in indices])
+    rows.append({
+        **metadata,
+        **edited,
+        "paired_original_spam_f1": original["spam_f1"],
+        "delta_spam_f1": edited["spam_f1"] - original["spam_f1"],
+        "paired_original_ham_fpr": original["ham_fpr"],
+        "delta_ham_fpr": edited["ham_fpr"] - original["ham_fpr"],
+    })
+
+
+def evaluate_test(test, models):
+    rows = []
+    coverage = []
+    error_candidates = []
+    truth = [message.label for message in test]
+    original_texts = view_texts(test, "original", TEST_SEEDS[0])
+    original_pred = {name: predict(model, original_texts) for name, model in models.items()}
+
+    for seed in TEST_SEEDS:
+        for kind in EDIT_VIEWS:
+            texts = view_texts(test, kind, seed)
+            changed = [index for index, (a, b) in enumerate(zip(original_texts, texts)) if a != b]
+            changed_by_label = Counter(truth[index] for index in changed)
+            for label in LABELS:
+                total = truth.count(label)
+                coverage.append({
+                    "seed": seed, "view": kind, "label": label, "total": total,
+                    "changed": changed_by_label[label], "unchanged": total - changed_by_label[label],
+                })
+
+            edited_pred = {}
+            for name, model in models.items():
+                edited_pred[name] = original_pred[name] if kind == "original" else predict(model, texts)
+                metadata = {"model": name, "seed": seed, "view": kind}
+                compare_view(rows, {**metadata, "subset": "all"}, range(len(test)),
+                             truth, original_pred[name], edited_pred[name])
+                if changed:
+                    compare_view(rows, {**metadata, "subset": "changed_only"}, changed,
+                                 truth, original_pred[name], edited_pred[name])
+
+            if seed == TEST_SEEDS[0]:
+                gather_errors(error_candidates, kind, seed, test, changed, original_pred, edited_pred)
+
+    return rows, coverage, sample_errors(error_candidates)
+
+
+def gather_errors(candidates, kind, seed, test, changed, original_pred, edited_pred):
+    indices = range(len(test)) if kind == "original" else changed
+    for index in indices:
+        message = test[index]
+        wrong = [name for name in MODEL_NAMES if edited_pred[name][index] != message.label]
+        if not wrong:
+            continue
+        newly_wrong = [name for name in wrong if original_pred[name][index] == message.label]
+        candidates.append({
+            "row": message.row,
+            "truth": message.label,
+            "view": kind,
+            "seed": seed,
+            "originally_correct_now_wrong": " ".join(newly_wrong),
+            **{name: edited_pred[name][index] for name in MODEL_NAMES},
+        })
+
+
+def sample_errors(candidates):
+    # Cover all views and labels. Prefer edit-induced failures, then model disagreement.
+    selection = []
+    used = set()
+    buckets = []
+    for kind in ("swap", "digits", "period", "original"):
+        for label in LABELS:
+            bucket = [row for row in candidates if row["truth"] == label and row["view"] == kind]
+            bucket.sort(key=lambda row: (
+                not bool(row["originally_correct_now_wrong"]),
+                len({row[name] for name in MODEL_NAMES}) == 1,
+                row["row"],
+            ))
+            buckets.append(bucket)
+
+    for _ in range(2):
+        for bucket in buckets:
+            for row in bucket:
+                if row["row"] not in used:
+                    selection.append(row)
+                    used.add(row["row"])
+                    break
+            if len(selection) == 12:
+                return selection
+    return selection
+
+
+def summarize(rows):
+    scores = (
+        "tn", "fp", "fn", "tp", "spam_precision", "spam_recall", "spam_f1", "ham_fpr",
+        "paired_original_spam_f1", "delta_spam_f1", "paired_original_ham_fpr", "delta_ham_fpr",
+    )
+    groups = {}
+    for row in rows:
+        key = (row["model"], row["view"], row["subset"])
+        groups.setdefault(key, []).append(row)
+    summary = []
+    for (model, view, subset), group in groups.items():
+        for score in scores:
+            values = [row[score] for row in group]
+            summary.append({
+                "model": model, "view": view, "subset": subset, "metric": score,
+                "mean": sum(values) / len(values), "min": min(values), "max": max(values),
+            })
+    return summary

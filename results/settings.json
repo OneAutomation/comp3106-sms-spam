@@ -1,0 +1,36 @@
+{
+  "data_sha256": "1587ea43e58e82b14ff1f5425c88e17f8496bfcdb67a583dbff9eefaf9963ce3",
+  "dataset_raw_counts": {
+    "ham": 4827,
+    "spam": 747
+  },
+  "split_counts": {
+    "train": {
+      "ham": 3162,
+      "spam": 449
+    },
+    "validation": {
+      "ham": 677,
+      "spam": 97
+    },
+    "test": {
+      "ham": 678,
+      "spam": 96
+    }
+  },
+  "split_seed": 42,
+  "train_edit_seed": 91,
+  "validation_edit_seed": 121,
+  "test_edit_seeds": [
+    519,
+    601,
+    733
+  ],
+  "threshold": 0.5,
+  "chosen_c": {
+    "word_original": 10,
+    "word_augmented": 10,
+    "char_original": 10,
+    "char_augmented": 10
+  }
+}
