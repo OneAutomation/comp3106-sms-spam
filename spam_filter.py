@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import mean
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -224,7 +225,7 @@ def select_models(train, augmented, validation):
 def write_csv(name, rows):
     path = RESULTS / name
     with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys(), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -384,6 +385,150 @@ def summarize(rows):
             values = [row[score] for row in group]
             summary.append({
                 "model": model, "view": view, "subset": subset, "metric": score,
-                "mean": sum(values) / len(values), "min": min(values), "max": max(values),
+                "mean": mean(values), "min": min(values), "max": max(values),
             })
     return summary
+
+
+DEMO_CASES = {
+    1: (1964, "Spam example with a model disagreement"),
+    2: (2290, "Legitimate message with a false positive"),
+    3: (2805, "Spam example all four models miss after the edit"),
+}
+
+
+def save_demo_cases(test, models):
+    test_rows = {message.row: message for message in test}
+    rows = []
+    for choice, (row, description) in DEMO_CASES.items():
+        message = test_rows[row]
+        texts = [message.text, edit_message(message, "swap", TEST_SEEDS[0])]
+        for name, model in models.items():
+            original, swapped = predict(model, texts)
+            rows.append({
+                "choice": choice, "description": description, "row": row,
+                "seed": TEST_SEEDS[0], "label": message.label, "model": name,
+                "original_prediction": original, "swap_prediction": swapped,
+            })
+    write_csv("demo_cases.csv", rows)
+
+
+def run_experiment(splits, raw_counts):
+    augmented, train_edits = augment_train(splits["train"])
+    models, chosen, validation_rows = select_models(splits["train"], augmented, splits["validation"])
+    save_validation(splits, chosen, raw_counts, train_edits, validation_rows)
+    print("Selected C using validation only:", chosen, flush=True)
+
+    metrics, coverage, errors = evaluate_test(splits["test"], models)
+    summary = summarize(metrics)
+    write_csv("metrics.csv", metrics)
+    write_csv("summary.csv", summary)
+    write_csv("coverage.csv", coverage)
+    write_csv("errors.csv", errors)
+    save_demo_cases(splits["test"], models)
+
+    main_scores = {
+        (item["model"], item["view"]): item["mean"]
+        for item in summary if item["metric"] == "spam_f1" and item["subset"] == "all"
+    }
+    print("\nModel                 Clean F1  Mean swap F1   Change")
+    for name in MODEL_NAMES:
+        clean = main_scores[name, "original"]
+        swap = main_scores[name, "swap"]
+        print(f"{name:20}  {clean:.4f}    {swap:.4f}         {swap - clean:+.4f}")
+    print("\nSaved results in", RESULTS)
+
+
+def quoted(text):
+    # Escape control characters and mask contact-length digit strings for display.
+    return ascii(re.sub(r"\d{5,}", "[number]", text))
+
+
+def show_demo_case(choice, cases, models):
+    row, _ = DEMO_CASES[choice]
+    message = cases[row]
+    edited = edit_message(message, "swap", TEST_SEEDS[0])
+    print(f"\nDataset row {row} | true label: {message.label} | edit seed: {TEST_SEEDS[0]}")
+    print("Original:", quoted(message.text))
+    print("Swapped: ", quoted(edited))
+    print(f"\n{'Model':20} {'Original':>9} {'Swapped':>9}")
+    for name, model in models.items():
+        original_label, swapped_label = predict(model, [message.text, edited])
+        print(f"{name:20} {original_label:>9} {swapped_label:>9}")
+
+
+def demo(splits, choice):
+    print("Fitting four models on the training split using the saved C values...", flush=True)
+    settings = json.loads((RESULTS / "settings.json").read_text())
+    augmented, _ = augment_train(splits["train"])
+    models = {
+        name: build_model(name, settings["chosen_c"][name], splits["train"], augmented)
+        for name in MODEL_NAMES
+    }
+    cases = {message.row: message for message in splits["test"]}
+    if choice is not None:
+        show_demo_case(choice, cases, models)
+        return
+
+    while True:
+        print("\nChoose a held-out example (q to quit)")
+        for number, (_, description) in DEMO_CASES.items():
+            print(f"  {number}. {description}")
+        choice = input("> ").strip().lower()
+        if choice in ("q", "quit"):
+            return
+        if choice not in ("1", "2", "3"):
+            print("Enter 1, 2, 3, or q.")
+            continue
+        show_demo_case(int(choice), cases, models)
+
+
+def review_errors(splits):
+    messages = {message.row: message for message in splits["test"]}
+    with (RESULTS / "errors.csv").open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            message = messages[int(row["row"])]
+            print(f"\nRow {message.row} | label: {message.label} | {row['view']} | seed: {row['seed']}")
+            print("Original:", quoted(message.text))
+            if row["view"] != "original":
+                text = edit_message(message, row["view"], int(row["seed"]))
+                print("Edited:  ", quoted(text))
+            print("Predictions:", ", ".join(f"{name}={row[name]}" for name in MODEL_NAMES))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    descriptions = {
+        "run": "select C on validation data and regenerate final results",
+        "demo": "compare four predictions on a few held-out examples",
+        "errors": "show the saved test error sample and its message pairs",
+    }
+    for name, description in descriptions.items():
+        command = commands.add_parser(name, help=description)
+        command.add_argument("--data", type=Path, default=DATA_PATH, metavar="ZIP",
+                             help="use a verified local UCI archive instead of the automatic download")
+        if name == "demo":
+            command.add_argument("--choice", type=int, choices=DEMO_CASES, metavar="{1,2,3}",
+                                 help="show one example and exit")
+    args = parser.parse_args()
+    try:
+        messages, raw_counts = load_data(args.data)
+        splits = split_data(messages)
+        with threadpool_limits(limits=1):
+            if args.command == "run":
+                run_experiment(splits, raw_counts)
+            elif args.command == "demo":
+                demo(splits, args.choice)
+            else:
+                review_errors(splits)
+    except EOFError:
+        print()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Error: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

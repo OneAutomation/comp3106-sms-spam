@@ -1,0 +1,13 @@
+choice,description,row,seed,label,model,original_prediction,swap_prediction
+1,Spam example with a model disagreement,1964,519,spam,word_original,spam,ham
+1,Spam example with a model disagreement,1964,519,spam,word_augmented,spam,ham
+1,Spam example with a model disagreement,1964,519,spam,char_original,spam,ham
+1,Spam example with a model disagreement,1964,519,spam,char_augmented,spam,spam
+2,Legitimate message with a false positive,2290,519,ham,word_original,ham,ham
+2,Legitimate message with a false positive,2290,519,ham,word_augmented,ham,spam
+2,Legitimate message with a false positive,2290,519,ham,char_original,ham,ham
+2,Legitimate message with a false positive,2290,519,ham,char_augmented,ham,ham
+3,Spam example all four models miss after the edit,2805,519,spam,word_original,spam,ham
+3,Spam example all four models miss after the edit,2805,519,spam,word_augmented,spam,ham
+3,Spam example all four models miss after the edit,2805,519,spam,char_original,spam,ham
+3,Spam example all four models miss after the edit,2805,519,spam,char_augmented,spam,ham

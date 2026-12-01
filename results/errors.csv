@@ -1,0 +1,13 @@
+row,truth,view,seed,originally_correct_now_wrong,word_original,word_augmented,char_original,char_augmented
+2290,ham,swap,519,word_augmented,ham,spam,ham,ham
+1896,spam,swap,519,word_augmented,ham,ham,spam,spam
+4854,ham,digits,519,word_augmented,ham,spam,ham,ham
+1070,spam,digits,519,word_original,ham,spam,spam,spam
+90,ham,period,519,word_augmented,ham,spam,ham,ham
+1051,spam,period,519,word_original,ham,spam,spam,spam
+154,ham,original,519,,spam,spam,ham,ham
+685,spam,original,519,,ham,ham,ham,spam
+5456,ham,swap,519,word_augmented,ham,spam,ham,ham
+1964,spam,swap,519,word_original word_augmented char_original,ham,ham,ham,spam
+1264,spam,digits,519,word_original,ham,spam,spam,spam
+1057,ham,period,519,word_original,spam,ham,ham,ham
