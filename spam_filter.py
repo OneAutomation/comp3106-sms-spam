@@ -162,6 +162,7 @@ def augment_train(messages):
 C_VALUES = (0.1, 1, 10)
 MODEL_NAMES = ("word_original", "word_augmented", "char_original", "char_augmented")
 LABELS = ("ham", "spam")
+SCORES = ("tn", "fp", "fn", "tp", "spam_precision", "spam_recall", "spam_f1", "ham_fpr")
 RESULTS = ROOT / "results"
 
 
@@ -282,9 +283,8 @@ def compare_view(rows, metadata, indices, truth, original_pred, edited_pred):
     rows.append({
         **metadata,
         **edited,
-        "paired_original_spam_f1": original["spam_f1"],
+        **{f"paired_original_{score}": original[score] for score in SCORES},
         "delta_spam_f1": edited["spam_f1"] - original["spam_f1"],
-        "paired_original_ham_fpr": original["ham_fpr"],
         "delta_ham_fpr": edited["ham_fpr"] - original["ham_fpr"],
     })
 
@@ -371,10 +371,8 @@ def sample_errors(candidates):
 
 
 def summarize(rows):
-    scores = (
-        "tn", "fp", "fn", "tp", "spam_precision", "spam_recall", "spam_f1", "ham_fpr",
-        "paired_original_spam_f1", "delta_spam_f1", "paired_original_ham_fpr", "delta_ham_fpr",
-    )
+    scores = (*SCORES, *(f"paired_original_{score}" for score in SCORES),
+              "delta_spam_f1", "delta_ham_fpr")
     groups = {}
     for row in rows:
         key = (row["model"], row["view"], row["subset"])

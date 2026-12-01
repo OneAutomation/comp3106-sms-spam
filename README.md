@@ -4,7 +4,7 @@ COMP 3106 Fall 2026 individual project. This CPU experiment tests how four logis
 
 ## Run locally
 
-From the repository root, with Python 3.12–3.14:
+From the repository root, with Python 3.14:
 
 ```bash
 python3 -m venv .venv
