@@ -60,4 +60,4 @@ Tiago A. Almeida and José María Gómez Hidalgo, [SMS Spam Collection](https://
 
 The comparison builds on Syed and Krit (2026), [Numbers keep the spam out](https://doi.org/10.55529/jaimlnn.62.73.83), by holding one edit type out of training and validation and applying edits to both labels.
 
-OpenAI Codex assisted with implementation, experiment runs, verification, and project documentation.
+OpenAI Codex assisted with implementation, experiment runs.
